@@ -1,4 +1,5 @@
-from crewai.flow.flow import Flow, listen, router, start, and_
+from crewai.flow.flow import Flow, listen, start, and_
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from scraper.youtube_scraper import get_comments
@@ -44,14 +45,12 @@ class CommentAnalysisFlow(Flow[CommentAnalysisState]):
 
         df_topic = df_topic[df_topic["Topic"] > -1].copy()
 
-        keywords =[]
-        count_comments=[]
+        keywords = []
+        count_comments = []
         for _, row in df_topic.iterrows():
-            print(row['Representation']), row['Count']
-            keywords.append(str(row['Representation']))
-            count_comments.append(row['Count'])
+            keywords.append(str(row["Representation"]))
+            count_comments.append(row["Count"])
 
-        
         print(f"[FLOW] Topic modeling done. {len(df_topic)} valid topics found.")
         return {"keywords": keywords, "count_comments": count_comments}
 
@@ -59,7 +58,10 @@ class CommentAnalysisFlow(Flow[CommentAnalysisState]):
     def run_topic_labeling_crew(self, topic_data):
         print("\n[FLOW] Running Topic Labeling Crew...")
         result = TopicLabelingCrew().crew().kickoff(
-            inputs={"keywords_data": topic_data["keywords"], "comment_counts": topic_data["count_comments"]}
+            inputs={
+                "keywords_data": topic_data["keywords"],
+                "comment_counts": topic_data["count_comments"],
+            }
         )
         self.state.topic_labels = str(result)
         print("[FLOW] Topic Labeling Crew done.")
@@ -111,23 +113,39 @@ class CommentAnalysisFlow(Flow[CommentAnalysisState]):
         print("\n[FLOW] All 3 crews finished. Running Report Writer Crew...")
         result = ReportWriterCrew().crew().kickoff(
             inputs={
-                "topic_labels":   self.state.topic_labels,
-                "insights":       self.state.insights,
-                "complaints":     self.state.complaints,
+                "topic_labels": self.state.topic_labels,
+                "insights":     self.state.insights,
+                "complaints":   self.state.complaints,
             }
         )
-        print("\n[FLOW] ✅ Report written successfully → output/report.md")
+        print("\n[FLOW] Report written successfully")
         return str(result)
 
 
-# ── Entrypoint ────────────────────────────────────────────────────────────────
+# ── FastAPI ───────────────────────────────────────────────────────────────────
 
-def main():
-    video_url = input("Enter YouTube video URL: ").strip()
+app = FastAPI(title="YouTube Comment Analyzer")
+
+
+class AnalyzeRequest(BaseModel):
+    video_url: str
+
+
+class AnalyzeResponse(BaseModel):
+    video_url: str
+    report: str
+
+
+@app.post("/analyze", response_model=AnalyzeResponse)
+async def analyze(request: AnalyzeRequest):
+    if not request.video_url.strip():
+        raise HTTPException(status_code=400, detail="video_url is required")
+
+    # New Flow instance per request, so state is never shared between requests
     flow = CommentAnalysisFlow()
-    flow.state.video_url = video_url
-    flow.kickoff()
+    try:
+        report = await flow.kickoff_async(inputs={"video_url": request.video_url.strip()})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Analysis failed: {e}")
 
-
-if __name__ == "__main__":
-    main()
+    return AnalyzeResponse(video_url=request.video_url, report=str(report))

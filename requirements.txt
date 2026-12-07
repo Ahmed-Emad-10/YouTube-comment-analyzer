@@ -4,3 +4,6 @@ torch
 pandas
 streamlit
 bertopic
+fastapi
+uvicorn
+requests

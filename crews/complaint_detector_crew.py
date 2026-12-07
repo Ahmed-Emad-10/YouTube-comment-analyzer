@@ -2,10 +2,15 @@ from crewai import Agent, Crew, LLM, Process, Task
 from crewai.project import CrewBase, agent, crew, task
 from crewai.agents.agent_builder.base_agent import BaseAgent
 from typing import List
+import os
 
 
-_llm = LLM(model="ollama/gemma4:e4b", base_url="http://localhost:11434")
-
+_llm = LLM(
+    model="nvidia/nemotron-3.5-bolt-e4b",
+    base_url="https://integrate.api.nvidia.com/v1",
+    api_key=os.getenv("NVIDIA_API_KEY"),
+    temperature=0.2,
+)
 
 @CrewBase
 class ComplaintDetectorCrew():

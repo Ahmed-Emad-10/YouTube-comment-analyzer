@@ -1,6 +1,11 @@
-from pathlib import Path
+import os
 
+import requests
 import streamlit as st
+
+# URL of the FastAPI endpoint (override with the API_URL environment variable)
+API_URL = os.getenv("API_URL", "http://localhost:8000/analyze")
+REQUEST_TIMEOUT = 1800  # seconds — the pipeline takes minutes with a local model
 
 # ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -204,6 +209,26 @@ for key, default in {
         st.session_state[key] = default
 
 
+# ── API call ──────────────────────────────────────────────────────────────────
+def call_analyze_api(video_url: str) -> str:
+    """POST the video URL to the FastAPI endpoint and return the markdown report."""
+    resp = requests.post(
+        API_URL,
+        json={"video_url": video_url},
+        timeout=REQUEST_TIMEOUT,
+    )
+
+    if not resp.ok:
+        # FastAPI errors come back as {"detail": "..."}
+        try:
+            detail = resp.json().get("detail", resp.text)
+        except ValueError:
+            detail = resp.text
+        raise RuntimeError(f"API returned {resp.status_code}: {detail}")
+
+    return resp.json()["report"]
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # PAGE 1 — INPUT
 # ══════════════════════════════════════════════════════════════════════════════
@@ -237,56 +262,29 @@ def page_input():
         st.markdown('<div class="divider"></div>', unsafe_allow_html=True)
         st.markdown('<div class="section-label">Pipeline Running</div>', unsafe_allow_html=True)
 
-        steps = [
-            "Scraping comments from YouTube",
-            "Running topic modeling (BERTopic)",
-            "Analyzing sentiment per comment",
-            "AI crews extracting insights & complaints",
-            "Report writer synthesizing final report",
-        ]
-
-        step_placeholder = st.empty()
-
-        def render_steps(active_index):
-            rows = ""
-            for j, s in enumerate(steps):
-                if j < active_index:
-                    rows += f'<div class="step-row">✓ &nbsp;{s}</div>'
-                elif j == active_index:
-                    rows += f'<div class="step-row"><div class="step-dot"></div>{s}</div>'
-            step_placeholder.markdown(rows, unsafe_allow_html=True)
+        # The API returns only when the whole pipeline is done, so we can't show
+        # per-stage progress — one animated row for the whole run instead.
+        st.markdown(
+            '<div class="step-row"><div class="step-dot"></div>'
+            'Analyzing comments — scraping, topic modeling, sentiment, AI crews and report. '
+            'This can take a few minutes.</div>',
+            unsafe_allow_html=True,
+        )
 
         try:
-            from new_main import CommentAnalysisFlow
-
-            render_steps(0)
-            flow = CommentAnalysisFlow()
-            flow.state.video_url = url.strip()
-
-            render_steps(1)
-            flow.kickoff()
-
-            # ── Read outputs written by the Flow ──────────────────────────────
-            render_steps(4)
-
-            # Report
-            report_path = Path("output/report.md")
-            report_text = (
-                report_path.read_text(encoding="utf-8")
-                if report_path.exists()
-                else "⚠️ Report file not found at output/report.md"
-            )
+            report_text = call_analyze_api(url.strip())
 
             st.session_state.report = report_text
-
-            step_placeholder.markdown(
-                "".join([f'<div class="step-row">✓ &nbsp;{s}</div>' for s in steps]),
-                unsafe_allow_html=True,
-            )
-
             st.session_state.page = "results"
             st.rerun()
 
+        except requests.exceptions.ConnectionError:
+            st.error(
+                f"Could not reach the API at {API_URL}. "
+                "Start it first with: uvicorn main:app --port 8000"
+            )
+        except requests.exceptions.Timeout:
+            st.error("The analysis took too long and the request timed out.")
         except Exception as e:
             st.error(f"Something went wrong: {e}")
 
